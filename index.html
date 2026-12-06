@@ -242,6 +242,20 @@ a.btn-big { min-height: 64px; }
   .sheet-boxes, .mini-table { flex-wrap: wrap; overflow-x: visible; }
 }
 
+/* ---------- H1: the over line (2.3) and Match stats (2.4) ---------- */
+.over-line { font-size: 17px; font-weight: 600; color: var(--black); background: #fff7cc; border: 1px solid #e6cf5c; border-radius: 6px; padding: 3px 10px; }
+.stats-row { display: flex; justify-content: center; margin-top: 18px; }
+.btn-stats { display: inline-flex; align-items: center; gap: 8px; }
+.btn-stats .icon { width: 24px; height: 24px; flex: none; }
+.st-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; }
+.st-side h2 { font-size: 20px; margin: 6px 0 4px; }
+.st-side h2.st-bowl { margin-top: 22px; }
+.st-side h3 { font-size: 16px; margin: 14px 0 4px; color: var(--grey); }
+.st-bat { font-size: 18px; font-weight: 700; background: var(--yellow); display: inline-block; padding: 4px 10px; border-radius: 6px; margin: 4px 0 10px; }
+.st-row { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid #e7e7e3; font-size: 16px; }
+.help-videos { color: var(--grey); font-style: italic; }
+@media screen and (max-width: 640px) { .st-panel { grid-template-columns: minmax(0, 1fr); } }
+
 </style>
 </head>
 <body>
@@ -434,13 +448,16 @@ var Engine = (function () {
 
   /* After a ball: does a batter at the crease have to retire (3.9)?
      Returns { outgoing, candidates, defaultNext } or null. */
-  function retirementDue(m) {
-    var inn = cur(m);
+  function retirementDue(m, prev) {
+    var inn = cur(m), pinn = prev ? prev.innings[prev.current.inn] : null;
     var atCrease = [m.current.striker, m.current.nonStriker];
     var candidates = inn.batters.filter(function (b) { return atCrease.indexOf(b.name) < 0 && b.balls < b.allowance; });
     if (!candidates.length) return null;              // nobody left: outgoing stays as running partner (rule 4)
     for (var i = 0; i < atCrease.length; i++) {
       var b = findBatter(inn, atCrease[i]);
+      // H1 3.1: with prev given, only a batter this ball took to their allowance (so "Not yet" is never asked again)
+      var pb = pinn ? findBatter(pinn, atCrease[i]) : null;
+      if (pb && pb.balls >= pb.allowance) continue;
       if (b && b.balls >= b.allowance && inn.lastBatter !== b.name) {
         var notYet = candidates.filter(function (x) { return !x.cameIn; });
         return { outgoing: b.name, candidates: candidates.map(function (x) { return x.name; }),
@@ -887,6 +904,34 @@ var Engine = (function () {
      Batters: everyone on 20 or more; if nobody, the two highest scorers plus anyone tied with the second.
      Bowlers: everyone with 2 or more wickets; if nobody, the two best plus anyone tied with the second.
      Best first: most runs (then fewer balls); most wickets (then fewer runs); then batting / bowling order. */
+  /* H1 2.3: wickets and runs so far in the current over (extras included), from the last End over */
+  function overSoFar(inn) {
+    var base = inn.overLog.length ? inn.overLog[inn.overLog.length - 1] : { score: 0, wickets: 0 };
+    return { wickets: inn.wickets - base.wickets, runs: inn.runs - base.score };
+  }
+
+  /* H1 2.4 Match stats for one innings. Dot balls are the scoresheet's • boxes: legal deliveries with
+     no runs of any kind and no wicket. Runs off the bat are the {r} the batters hit: not wides, the
+     1 run for a no ball, byes or leg byes; the % is of the team's runs before the bonus. */
+  var WICKET_TYPES = ['Bowled', 'Caught', 'Hit wicket', 'Stumped', 'Run Out'];
+  function matchStats(inn) {
+    var st = { dots: 0, wides: 0, noBalls: 0, legal: 0, illegal: 0, byes: inn.byes, legByes: inn.legByes, fours: 0, sixes: 0, wickets: {}, offBat: 0, offBatPct: 0 };
+    WICKET_TYPES.forEach(function (w) { st.wickets[w] = 0; });
+    inn.batters.forEach(function (b) { st.fours += b.fours; st.sixes += b.sixes; });
+    inn.events.forEach(function (e) {
+      if (e.type !== 'Ball' || !e.input) return;
+      var i = e.input, runs = Number(i.runs) || 0;
+      if (i.ball === 'Wide' || i.ball === 'No ball') st.illegal++; else st.legal++;   // H3 2.4: illegal = a wide or a no ball
+      if (i.ball === 'Wide') st.wides++;
+      else if (i.ball === 'No ball') st.noBalls++;
+      else if (runs === 0 && i.wicket === 'No') st.dots++;
+      if (i.wicket !== 'No' && st.wickets[i.wicket] !== undefined) st.wickets[i.wicket]++;
+      if (i.ball !== 'Wide' && i.extras === 'Nil') st.offBat += runs;
+    });
+    st.offBatPct = inn.runs > 0 ? Math.round(100 * st.offBat / inn.runs) : 0;
+    return st;
+  }
+
   function bestPerformers(inn) {
     function pick(list, better, qualifies, notWorse) {
       var ranked = list.slice().sort(function (a, b) { return better(a, b) || a.order - b.order; });
@@ -944,6 +989,7 @@ var Engine = (function () {
     allowances: allowances, nextMatchId: nextMatchId, createMatch: createMatch, contribution: contribution,
     submitBall: submitBall, endOver: endOver, canEndOver: canEndOver, nextBowlerDefault: nextBowlerDefault,
     sixBallReminderDue: sixBallReminderDue, confirmEndInnings: confirmEndInnings, undo: undo, canUndo: canUndo,
+    overSoFar: overSoFar, matchStats: matchStats, WICKET_TYPES: WICKET_TYPES,
     lastEvent: lastEvent, retirementDue: retirementDue, replaceBatter: replaceBatter, setBowler: setBowler,
     countdown: countdown, result: result, balances: balances, deliveriesInOpenOver: deliveriesInOpenOver,
     lastActionSummary: lastActionSummary, oversText: oversText, findBatter: findBatter, findBowler: findBowler,
@@ -1375,6 +1421,7 @@ var SheetGrid = (function () {
     var typedActive = fm.source === 'typed' && fm.runs !== '';
     return topbar('v ' + m.opponent + ' · ' + innLabel + ' · ' + inn.battingTeam + ' batting') + '<main class="page">' +
       '<div class="scoreline"><span class="score-big">' + esc(inn.battingTeam) + ' ' + scoreText(inn) + '</span>' +
+      '<span class="over-line">So far in this over: ' + Engine.overSoFar(inn).wickets + ' / ' + Engine.overSoFar(inn).runs + '</span>' +
       (other ? '<span class="note">' + esc(other.battingTeam) + ' ' + scoreText(other) + '</span>' : '') +
       '<span class="note">Bonus runs for wickets are added after both innings</span></div>' +
       '<div class="cards">' + batterCard(m, m.current.striker, true) + batterCard(m, m.current.nonStriker, false) + bowlerCard(m) + '</div>' +
@@ -1427,9 +1474,35 @@ var SheetGrid = (function () {
         '</div></div>';
     }
     var body = '<div class="sc-col">' + head + '<h2>Final Scores</h2><div class="result" role="status">' + esc(Engine.result(m).text) + '</div>' +
-      '<div class="sc-panel">' + side(0) + side(1) + '</div></div>';
+      '<div class="sc-panel">' + side(0) + side(1) + '</div>' +
+      '<div class="stats-row"><button class="btn btn-stats" data-act="stats">' + MICROSCOPE + '<span>Match stats</span></button></div></div>';
     return topbar('Scorecard') + '<main class="page"><div class="panel sc-wrap">' + body + '</div>' +
       '<div class="btn-row"><button class="btn" data-act="download" data-id="' + esc(m.id) + '">Download CSV</button><button class="btn" data-act="home">Home</button></div></main>';
+  }
+
+  /* H1 2.4: Match stats, both innings, from the scorecard */
+  var MICROSCOPE = '<svg class="icon" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +   // option B, chosen 5 Dec
+    '<g transform="rotate(-22 10 8)"><rect x="7.4" y=".8" width="5.2" height="2.4" rx=".7"/><rect x="8.1" y="3.2" width="3.8" height="9.6" rx="1"/></g><rect x="10.3" y="12.6" width="2.4" height="2.4" rx=".4"/>' +
+    '<circle cx="16.4" cy="11.6" r="1.6"/><path d="M15.6 6.8c3.3 1.4 5.2 4.6 4.6 8.4-.3 1.9-1.3 3.4-2.6 4.6h-3.2c2.2-1.4 3.4-3.2 3.4-5.6 0-2.4-1.3-4.4-3.3-5.4z"/>' +
+    '<rect x="5" y="15.6" width="11" height="1.8" rx=".5"/><rect x="2.5" y="20" width="19" height="2.8" rx="1.2"/></svg>';
+  function viewStats() {
+    var m = matchFor(S.viewId);
+    if (!m || m.status !== 'complete') return viewScorecard();
+    var row = function (label, value) { return '<div class="st-row"><span>' + label + '</span><b>' + value + '</b></div>'; };
+    // H3 2.4: one column per team, batting first on the left; its batting from its own innings, its bowling from the other team's
+    function side(i) {
+      var bat = Engine.matchStats(m.innings[i]), bowl = Engine.matchStats(m.innings[1 - i]), team = m.innings[i].battingTeam;
+      return '<div class="st-side"><h2>' + esc(team) + ' batting</h2>' +
+        '<p class="st-bat">' + bat.offBat + ' runs (' + bat.offBatPct + '%) off the bat</p>' +
+        row('Dot balls faced', bat.dots) + row('4s', bat.fours) + row('6s', bat.sixes) + row('Run outs conceded', bat.wickets['Run Out']) +
+        '<h2 class="st-bowl">' + esc(team) + ' bowling</h2>' +
+        '<p class="st-bat st-deliveries">' + bowl.legal + ' legal vs ' + bowl.illegal + ' illegal deliveries</p>' +
+        row('Dot balls bowled', bowl.dots) +
+        '<h3>Wickets taken</h3>' + Engine.WICKET_TYPES.map(function (w) { return row(w, bowl.wickets[w]); }).join('') + '</div>';
+    }
+    return topbar('Match stats') + '<main class="page"><div class="panel"><p class="note">' + esc(m.teamName) + ' v ' + esc(m.opponent) + ' · ' + esc(m.date) + ' · ' + esc(m.id) + '</p>' +
+      '<h1 style="margin-top:4px">Match stats</h1><div class="st-panel">' + side(0) + side(1) + '</div></div>' +
+      '<div class="btn-row"><button class="btn" data-act="to-scorecard-back">Back to the scorecard</button></div></main>';
   }
 
   /* ================= 3.10 correcting the match from the scoresheet ================= */
@@ -1637,7 +1710,7 @@ var SheetGrid = (function () {
     }
     if (d.kind === 'retire') {
       body = '<h2 id="dlg-title">' + esc(d.outgoing) + ' has batted their allowance.</h2><p>Who is the next batter?</p>' + choice('dlgPick', d.candidates, d.pick) +
-        '<div class="btn-row"><button class="btn btn-primary" data-act="dlg-retire-ok">Confirm</button></div>';
+        '<div class="btn-row"><button class="btn btn-primary" data-act="dlg-retire-ok">Confirm</button><button class="btn" data-act="dlg-retire-not-yet">Not yet</button></div>';
     } else if (d.kind === 'six') {
       body = '<h2 id="dlg-title">6 balls bowled this over</h2><p>End over?</p><div class="btn-row"><button class="btn btn-dark" data-act="dlg-six-end">End over</button><button class="btn" data-act="dlg-close">Not yet</button></div>';
     } else if (d.kind === 'next-bowler') {
@@ -1693,6 +1766,7 @@ var SheetGrid = (function () {
     else if (v === 'past') html = viewPast();
     else if (v === 'signin') html = viewSignin();
     else if (v === 'help') html = viewHelp();
+    else if (v === 'stats') html = viewStats();
     patchChildren(root, html + dialogHtml());
     if (S.flash && S.flash.seq !== flashDone && flashOn()) {        // restart the last-action flash for each new ball
       flashDone = S.flash.seq; var la = document.getElementById('last-action');
@@ -1751,7 +1825,7 @@ var SheetGrid = (function () {
   function announce(t) { var st = document.getElementById('status'); if (st) st.textContent = t; }
   function afterEvent(m, prev) {
     S.match = m; persist(m); S.form = freshForm();
-    var due = Engine.retirementDue(m), note = Engine.lastBatterNotice(prev, m);
+    var due = Engine.retirementDue(m, prev), note = Engine.lastBatterNotice(prev, m);   // H1 3.1: prev, so "Not yet" isn't asked again
     if (due) S.dialog = { kind: 'retire', outgoing: due.outgoing, candidates: due.candidates, pick: due.defaultNext };
     else if (note) S.dialog = { kind: 'last-batter', outgoing: note.outgoing, last: note.last };
     else if (Engine.sixBallReminderDue(m)) S.dialog = { kind: 'six' };
@@ -2021,7 +2095,7 @@ var SheetGrid = (function () {
   ];
   function viewHelp() {
     var release = (LIVE && LIVE.release) || 1;
-    return topbar('Help') + '<main class="page page-narrow"><h1>Help</h1>' +
+    return topbar('Help') + '<main class="page page-narrow"><h1>Help</h1><p class="help-part help-videos">Help videos coming soon</p>' +
       HELP.filter(function (h) { return !h[2] || release >= h[2]; }).map(function (h) { return '<p class="help-part"><b>' + esc(h[0]) + '</b> ' + esc(h[1]) + '</p>'; }).join('') +
       '<div class="btn-row"><button class="btn" data-act="all-teams">All teams</button></div></main>';
   }
@@ -2115,6 +2189,8 @@ var SheetGrid = (function () {
     else if (a === 'sync-now') syncMatch(true);
     else if (a === 'all-teams') { if (TEAM) location.href = location.pathname; else go('home'); }
     else if (a === 'help') go('help');
+    else if (a === 'stats') go('stats');
+    else if (a === 'to-scorecard-back') go('scorecard');
     else if (a === 'send-unsent') { var du = S.dialog; S.dialog = null; render(); syncMatch(true, du.rev); }
     else if (a === 'use-sheet') { var dc = S.dialog; S.dialog = null; adopt(SheetGrid.fromGrid(dc.grid, S.match), dc.rev, true); }
     else if (a === 'replace-sheet') { var dr = S.dialog; S.dialog = null; SY.conflict = null; render(); syncMatch(true, dr.rev); }
@@ -2145,6 +2221,7 @@ var SheetGrid = (function () {
     }
     else if (a === 'dlg-six-end') { doEndOver(); render(); }
     else if (a === 'dlg-close') { S.dialog = null; render(); }
+    else if (a === 'dlg-retire-not-yet') { S.dialog = Engine.sixBallReminderDue(m) ? { kind: 'six' } : null; render(); }
     else if (a === 'dlg-retire-ok') {
       var p = root.querySelector('input[name=dlgPick]:checked');
       S.match = Engine.replaceBatter(m, S.dialog.outgoing, p ? p.value : S.dialog.pick); persist(S.match);
